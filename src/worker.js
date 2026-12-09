@@ -8,6 +8,14 @@ const json = (data, status = 200) =>
   });
 const fail = (msg, status = 400) => json({ error: msg }, status);
 
+// ---------- teams & ranked page requests ----------
+const MAX_TEAM = 3, CHOICES = 3;
+const rkey = (r) => (r.team ? "t:" + r.team : "s:" + r.name);   // who made a request: a student or a team
+const groupOf = (p) => p.deadline ?? null;                       // each deadline has its own set of 3 choices
+const isActive = (r) => r.status !== "declined";                 // declined requests free up their choice
+const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";            // no 0/O/1/I so codes are easy to read aloud
+const rand = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (x) => CODE_CHARS[x % CODE_CHARS.length]).join("");
+
 // ---------- database helpers ----------
 const pickDates = (o = {}) => ({ s1: o.s1 || "", s2: o.s2 || "", s3: o.s3 || "", first: o.first || "", second: o.second || "", editor: o.editor || "" });
 const defaultSets = (flat) => [
@@ -31,6 +39,7 @@ async function init(env) {
       env.DB.prepare("INSERT OR IGNORE INTO pages (num, data) SELECT json_extract(value, '$.num'), value FROM json_each(?)").bind(JSON.stringify(SEED.pages.map(newPage))),
       env.DB.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('roster', ?)").bind(JSON.stringify(SEED.roster)),
       env.DB.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('version', '1')"),
+      env.DB.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('teams', '[]')"),
       env.DB.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('settings', ?)").bind(JSON.stringify(settings)),
     ]);
   }
@@ -39,7 +48,7 @@ async function init(env) {
 async function readMeta(env) {
   const { results } = await env.DB.prepare("SELECT key, value FROM meta").all();
   const m = Object.fromEntries(results.map((r) => [r.key, r.value]));
-  return { settings: JSON.parse(m.settings), roster: JSON.parse(m.roster), version: Number(m.version), raw: m };
+  return { settings: JSON.parse(m.settings), roster: JSON.parse(m.roster), version: Number(m.version), teams: JSON.parse(m.teams || "[]"), raw: m };
 }
 const rawPages = async (env) => (await env.DB.prepare("SELECT data FROM pages ORDER BY num").all()).results.map((r) => r.data);
 const loadPages = async (env) => (await rawPages(env)).map((s) => JSON.parse(s));
@@ -92,7 +101,12 @@ export default {
       const isAdv = user.role === "advisor";
       // Only advisors and editors can see everyone's page requests. Students only get their own.
       const reviewer = isAdv || !!roster.find((r) => r.name === user.name)?.editor;
-      const clean = (p) => reviewer ? p : { ...p, requests: (p.requests || []).filter((r) => r.name === user.name), requestCount: (p.requests || []).filter((r) => r.status !== "declined").length };
+      const myTeam = meta.teams.find((t) => t.members.includes(user.name)) || null;
+      // Students see only their own requests and their team's. Advisors and editors see everything.
+      const clean = (p) => reviewer ? p : { ...p, requests: (p.requests || []).filter((r) => r.name === user.name || (myTeam && r.team === myTeam.id)), requestCount: (p.requests || []).filter(isActive).length };
+      // Join codes are only shown to the team's own members and to the advisor.
+      const teamsFor = (list) => list.filter((t) => reviewer || t.members.includes(user.name))
+        .map((t) => ({ id: t.id, members: t.members, ...(isAdv || t.members.includes(user.name) ? { code: t.code } : {}) }));
 
       if (path === "state" && request.method === "GET") {
         const v = url.searchParams.get("v");
@@ -100,7 +114,7 @@ export default {
         const rows = await rawPages(env);
         // Pages with no requests can be passed straight through, which keeps the work per request small.
         const body = reviewer ? rows.join(",") : rows.map((s) => s.includes('"requests":[]') ? s : JSON.stringify(clean(JSON.parse(s)))).join(",");
-        return json(`{"settings":${meta.raw.settings},"roster":${meta.raw.roster},"pages":[${body}],"me":${JSON.stringify(user)},"version":${meta.version}}`);
+        return json(`{"settings":${meta.raw.settings},"roster":${meta.raw.roster},"pages":[${body}],"me":${JSON.stringify(user)},"teams":${JSON.stringify(teamsFor(meta.teams))},"version":${meta.version}}`);
       }
       if (request.method !== "POST") return fail("Not found", 404);
       const b = await request.json();
@@ -172,26 +186,51 @@ export default {
         return json({ page: clean(page) });
       }
 
-      // ----- page requests -----
+      // ----- page requests: each student (and each team) gets 3 ranked choices per deadline -----
       if (path === "request") {
         if (isAdv) return fail("Page requests are for students.");
         const page = await getPage(env, b.page);
         if (!page) return fail("No such page", 404);
+        const asTeam = b.as === "team";
+        if (asTeam && !myTeam) return fail("You aren't on a team yet.");
+        const mkey = asTeam ? "t:" + myTeam.id : "s:" + user.name;
         const reqs = page.requests || [];
-        const mine = reqs.find((r) => r.name === user.name);
-        if (b.action === "add") {
-          if (settings.requestsOpen === false) return fail("Page requests are closed right now.");
-          if (mine) return fail("You already requested this page.");
-          if (page.assignees.includes(user.name)) return fail("You're already assigned to this page.");
-          if (page.assignees.length >= 3) return fail("This page already has 3 students.");
-          const limit = settings.requestLimit ?? 5;
-          const used = (await loadPages(env)).filter((p) => (p.requests || []).some((r) => r.name === user.name && r.status !== "declined")).length;
-          if (used >= limit) return fail(`You can request up to ${limit} pages. Withdraw one first.`);
-          reqs.push({ name: user.name, at: Date.now(), status: "pending" });
-          page.requests = reqs;
-        } else if (b.action === "remove") {
+        const mine = reqs.find((r) => rkey(r) === mkey);
+        const grp = groupOf(page);
+        const holder = (all, rank) => all.find((p) => p.num !== page.num && groupOf(p) === grp && (p.requests || []).some((r) => rkey(r) === mkey && isActive(r) && r.rank === rank));
+        const rank = Number(b.rank);
+        if (b.action === "remove") {
           if (!mine) return fail("You haven't requested this page.");
-          page.requests = reqs.filter((r) => r.name !== user.name);
+          page.requests = reqs.filter((r) => rkey(r) !== mkey);
+        } else if (b.action === "add" || b.action === "rank") {
+          if (!Number.isInteger(rank) || rank < 1 || rank > CHOICES) return fail("Pick your 1st, 2nd, or 3rd choice.");
+          if (b.action === "add") {
+            if (settings.requestsOpen === false) return fail("Page requests are closed right now.");
+            if (mine) return fail("You already requested this page.");
+            const members = asTeam ? myTeam.members : [user.name];
+            if (asTeam && members.length < 2) return fail("Add at least one teammate before your team requests pages.");
+            if (members.some((m) => page.assignees.includes(m))) return fail(asTeam ? "Someone on your team is already assigned to this page." : "You're already assigned to this page.");
+            if (page.assignees.length + members.length > MAX_TEAM) return fail(asTeam ? "This page doesn't have room for your whole team." : "This page already has 3 students.");
+            const taken = holder(await loadPages(env), rank);
+            if (taken) return fail(`Your ${["", "1st", "2nd", "3rd"][rank]} choice is already page ${taken.num}. Withdraw it first or pick another choice.`);
+            reqs.push({ ...(asTeam ? { team: myTeam.id } : { name: user.name }), rank, at: Date.now(), status: "pending" });
+            page.requests = reqs;
+          } else {
+            if (!mine) return fail("You haven't requested this page.");
+            if (!isActive(mine)) return fail("That request was already reviewed.");
+            if (mine.rank === rank) return json({ page: clean(page) });
+            const other = holder(await loadPages(env), rank);
+            const changed = [page];
+            if (other) {
+              // Choosing a rank you already used on another page swaps the two.
+              if (!mine.rank) return fail(`Your ${["", "1st", "2nd", "3rd"][rank]} choice is already page ${other.num}. Withdraw it first or pick another choice.`);
+              other.requests.find((r) => rkey(r) === mkey && isActive(r) && r.rank === rank).rank = mine.rank;
+              changed.push(other);
+            }
+            mine.rank = rank;
+            await write(env, pageStmts(env, changed));
+            return json({ page: clean(page), pages: changed.map(clean) });
+          }
         } else return fail("Unknown action");
         await savePage(env, page);
         return json({ page: clean(page) });
@@ -201,18 +240,73 @@ export default {
         if (!reviewer) return fail("Only advisors and editors can assign requested pages.", 403);
         const page = await getPage(env, b.page);
         if (!page) return fail("No such page", 404);
-        const rec = (page.requests || []).find((r) => r.name === b.student);
-        if (!rec) return fail("That student hasn't requested this page.");
-        if (!isAdv && b.student === user.name) return fail("Ask the advisor or another editor to review your own request.", 403);
+        const team = b.team ? meta.teams.find((t) => t.id === b.team) : null;
+        const rec = (page.requests || []).find((r) => (b.team ? r.team === b.team : !r.team && r.name === b.student));
+        if (!rec) return fail("That student or team hasn't requested this page.");
+        if (b.team && !team) return fail("That team no longer exists.");
+        const members = team ? team.members : [b.student];
+        if (!isAdv && members.includes(user.name)) return fail("Ask the advisor or another editor to review requests from you or your team.", 403);
         if (b.action === "assign") {
-          if (page.assignees.length >= 3) return fail("This page already has 3 students.");
-          if (!page.assignees.includes(b.student)) page.assignees.push(b.student);
-          page.requests = page.requests.filter((r) => r.name !== b.student);
+          const add = members.filter((m) => !page.assignees.includes(m));
+          if (page.assignees.length + add.length > MAX_TEAM)
+            return fail(team ? `This page only has room for ${MAX_TEAM - page.assignees.length} more student(s), and this team has ${add.length}.` : "This page already has 3 students.");
+          page.assignees.push(...add);
+          page.requests = page.requests.filter((r) => !(team && r.team === team.id) && !(r.name && members.includes(r.name)));
         } else if (b.action === "decline") {
           rec.status = "declined";
         } else return fail("Unknown action");
         await savePage(env, page);
         return json({ page });
+      }
+
+      // ----- teams: students create a team, share its code, and teammates join with it -----
+      if (path === "team") {
+        const teams = meta.teams;
+        // Removes the requests of teams that no longer exist. Returns the pages that changed.
+        const purge = async (ids) => {
+          const gone = new Set(ids), changed = [];
+          for (const p of await loadPages(env)) {
+            const rq = (p.requests || []).filter((r) => !(r.team && gone.has(r.team)));
+            if (rq.length !== (p.requests || []).length) { p.requests = rq; changed.push(p); }
+          }
+          return changed;
+        };
+        if (b.action === "disband") {
+          if (!isAdv) return fail("Advisor only.", 403);
+          if (!teams.some((t) => t.id === b.team)) return fail("That team no longer exists.");
+          const next = teams.filter((t) => t.id !== b.team);
+          await write(env, [metaStmt(env, "teams", next), ...pageStmts(env, await purge([b.team]))]);
+          return json({ teams: teamsFor(next), pages: await loadPages(env) });
+        }
+        if (isAdv) return fail("Teams are for students.");
+        if (b.action === "create") {
+          if (myTeam) return fail("You're already on a team. Leave it first.");
+          const t = { id: "t" + rand(8).toLowerCase(), code: rand(6), members: [user.name] };
+          while (teams.some((x) => x.code === t.code)) t.code = rand(6);
+          const next = [...teams, t];
+          await write(env, [metaStmt(env, "teams", next)]);
+          return json({ teams: teamsFor(next) });
+        }
+        if (b.action === "join") {
+          if (myTeam) return fail("You're already on a team. Leave it first.");
+          const code = String(b.code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+          const t = teams.find((x) => x.code === code);
+          if (!t) return fail("That code doesn't match a team. Check it and try again.");
+          if (t.members.length >= MAX_TEAM) return fail(`That team is full (${MAX_TEAM} students).`);
+          const next = teams.map((x) => (x.id === t.id ? { ...x, members: [...x.members, user.name] } : x));
+          await write(env, [metaStmt(env, "teams", next)]);
+          return json({ teams: teamsFor(next) });
+        }
+        if (b.action === "leave") {
+          if (!myTeam) return fail("You aren't on a team.");
+          const members = myTeam.members.filter((m) => m !== user.name);
+          const empty = members.length === 0;
+          const next = empty ? teams.filter((x) => x.id !== myTeam.id) : teams.map((x) => (x.id === myTeam.id ? { ...x, members } : x));
+          const changed = empty ? await purge([myTeam.id]) : [];
+          await write(env, [metaStmt(env, "teams", next), ...pageStmts(env, changed)]);
+          return json({ teams: teamsFor(next), ...(empty ? { pages: (await loadPages(env)).map(clean) } : {}) });
+        }
+        return fail("Unknown action");
       }
 
       if (path === "final") {
@@ -248,7 +342,11 @@ export default {
           else return fail("Unknown mode");
           if (list.length > 3) { results.push({ page: n, error: "Max 3 students per page" }); continue; }
           page.assignees = list;
-          page.requests = (page.requests || []).filter((r) => !list.includes(r.name));
+          page.requests = (page.requests || []).filter((r) => {
+            if (!r.team) return !list.includes(r.name);
+            const t = meta.teams.find((x) => x.id === r.team);
+            return !!t && !t.members.every((m) => list.includes(m));
+          });
           changed.push(page);
           results.push({ page: n, ok: true });
         }
@@ -274,7 +372,6 @@ export default {
             await write(env, [metaStmt(env, "settings", settings)]); break;
           case "setRequestOptions":
             settings.requestsOpen = !!b.open;
-            settings.requestLimit = Math.min(20, Math.max(1, parseInt(b.limit, 10) || 5));
             await write(env, [metaStmt(env, "settings", settings)]); break;
           case "setSpotlight":
             settings.spotlight = !!b.value;
@@ -286,9 +383,12 @@ export default {
             const stmts = [metaStmt(env, "roster", next)];
             if (removed.length) {
               const changed = [];
+              const teams2 = meta.teams.map((t) => ({ ...t, members: t.members.filter((m) => keep.has(m)) }));
+              const gone = new Set(teams2.filter((t) => !t.members.length).map((t) => t.id));
+              stmts.push(metaStmt(env, "teams", teams2.filter((t) => t.members.length)));
               for (const p of await loadPages(env)) {
                 const a = p.assignees.filter((s) => keep.has(s));
-                const rq = (p.requests || []).filter((r) => keep.has(r.name));
+                const rq = (p.requests || []).filter((r) => (r.team ? !gone.has(r.team) : keep.has(r.name)));
                 if (a.length !== p.assignees.length || rq.length !== (p.requests || []).length) { p.assignees = a; p.requests = rq; changed.push(p); }
               }
               if (changed.length) stmts.push(...pageStmts(env, changed));
