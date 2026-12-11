@@ -16,6 +16,14 @@ const isActive = (r) => r.status !== "declined";                 // declined req
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";            // no 0/O/1/I so codes are easy to read aloud
 const rand = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (x) => CODE_CHARS[x % CODE_CHARS.length]).join("");
 
+// A spread is two pages designed together. Both pages always share their students, deadline, and proofs.
+// Page requests live on the lower-numbered page only, so a spread is ONE choice.
+const leadOf = async (env, page) => {
+  if (page.spread && page.spread < page.num) return (await getPage(env, page.spread)) || page;
+  return page;
+};
+const mateOf = async (env, page) => (page.spread ? await getPage(env, page.spread) : null);
+
 // ---------- database helpers ----------
 const pickDates = (o = {}) => ({ s1: o.s1 || "", s2: o.s2 || "", s3: o.s3 || "", first: o.first || "", second: o.second || "", editor: o.editor || "" });
 const defaultSets = (flat) => [
@@ -141,7 +149,8 @@ export default {
         const step = b.step;
         if (!STEPS.includes(step)) return fail("Unknown proof step");
         const rec = page.proof[step] || (page.proof[step] = {});
-        const st = stage(page, settings.templates);
+        const mate = await mateOf(env, page);
+        const st = stage(page, settings.templates, mate ? [mate] : []);
         const isAssignee = page.assignees.includes(user.name);
         const isProofer = rec.proofer === user.name;
         const me = roster.find((r) => r.name === user.name);
@@ -182,15 +191,19 @@ export default {
             break;
           default: return fail("Unknown action");
         }
-        await savePage(env, page);
-        return json({ page: clean(page) });
+        // A spread is proofed as one item, so the partner page gets the same proof record.
+        const saved = [page];
+        if (mate) { mate.proof = JSON.parse(JSON.stringify(page.proof)); mate.final = JSON.parse(JSON.stringify(page.final || {})); saved.push(mate); }
+        await write(env, pageStmts(env, saved));
+        return json({ page: clean(page), pages: saved.map(clean) });
       }
 
       // ----- page requests: each student (and each team) gets 3 ranked choices per deadline -----
       if (path === "request") {
         if (isAdv) return fail("Page requests are for students.");
-        const page = await getPage(env, b.page);
+        let page = await getPage(env, b.page);
         if (!page) return fail("No such page", 404);
+        page = await leadOf(env, page);   // a spread is requested as one item, on its lower page
         const asTeam = b.as === "team";
         if (asTeam && !myTeam) return fail("You aren't on a team yet.");
         const mkey = asTeam ? "t:" + myTeam.id : "s:" + user.name;
@@ -238,8 +251,9 @@ export default {
 
       if (path === "grant") {
         if (!reviewer) return fail("Only advisors and editors can assign requested pages.", 403);
-        const page = await getPage(env, b.page);
+        let page = await getPage(env, b.page);
         if (!page) return fail("No such page", 404);
+        page = await leadOf(env, page);
         const team = b.team ? meta.teams.find((t) => t.id === b.team) : null;
         const rec = (page.requests || []).find((r) => (b.team ? r.team === b.team : !r.team && r.name === b.student));
         if (!rec) return fail("That student or team hasn't requested this page.");
@@ -255,8 +269,10 @@ export default {
         } else if (b.action === "decline") {
           rec.status = "declined";
         } else return fail("Unknown action");
-        await savePage(env, page);
-        return json({ page });
+        const saved = [page], gmate = await mateOf(env, page);
+        if (gmate) { gmate.assignees = [...page.assignees]; saved.push(gmate); }   // assigning a spread assigns both pages
+        await write(env, pageStmts(env, saved));
+        return json({ page, pages: saved });
       }
 
       // ----- teams: students create a team, share its code, and teammates join with it -----
@@ -313,12 +329,31 @@ export default {
         if (!isAdv) return fail("Advisor only.", 403);
         const page = await getPage(env, b.page);
         if (!page) return fail("No such page", 404);
+        const fmate = await mateOf(env, page);
         if (b.approve) {
-          if (stage(page, settings.templates) !== "final") return fail("Page hasn't finished all proofs yet.");
+          if (stage(page, settings.templates, fmate ? [fmate] : []) !== "final") return fail("Page hasn't finished all proofs yet.");
           page.final = { approved: true, at: Date.now() };
         } else page.final = {};
-        await savePage(env, page);
-        return json({ page });
+        const fsaved = [page];
+        if (fmate) { fmate.final = { ...page.final }; fsaved.push(fmate); }
+        await write(env, pageStmts(env, fsaved));
+        return json({ page, pages: fsaved });
+      }
+
+      // ----- reset: advisors and editors can clear every request and/or every assignment -----
+      if (path === "reset") {
+        if (!reviewer) return fail("Only advisors and editors can reset.", 403);
+        const what = b.what;
+        if (!["requests", "assignments", "both"].includes(what)) return fail("Choose what to reset.");
+        const all = await loadPages(env), changed = [];
+        for (const p of all) {
+          let dirty = false;
+          if (what !== "assignments" && (p.requests || []).length) { p.requests = []; dirty = true; }
+          if (what !== "requests" && p.assignees.length) { p.assignees = []; dirty = true; }
+          if (dirty) changed.push(p);
+        }
+        if (changed.length) await write(env, pageStmts(env, changed));
+        return json({ pages: all, changed: changed.length });
       }
 
       // ----- everything below is advisor only -----
@@ -331,7 +366,9 @@ export default {
         const all = await loadPages(env);
         const byNum = new Map(all.map((p) => [p.num, p]));
         const results = [], changed = [];
-        for (const n of pages || []) {
+        // Assigning one page of a spread assigns both.
+        const targets = [...new Set((pages || []).flatMap((n) => { const pg = byNum.get(Number(n)); return pg?.spread ? [Number(n), pg.spread] : [Number(n)]; }))];
+        for (const n of targets) {
           const page = byNum.get(Number(n));
           if (!page) continue;
           let list = page.assignees || [];
@@ -359,6 +396,7 @@ export default {
         if (id !== null && !settings.deadlineSets.some((s) => s.id === id)) return fail("Unknown deadline.");
         const all = await loadPages(env);
         const want = new Set((b.pages || []).map(Number));
+        all.forEach((p) => { if (want.has(p.num) && p.spread) want.add(p.spread); });   // a spread shares one deadline
         const changed = all.filter((p) => want.has(p.num));
         changed.forEach((p) => { p.deadline = id; });
         if (changed.length) await write(env, pageStmts(env, changed));
@@ -407,8 +445,38 @@ export default {
             if (b.template && settings.templates[b.template]) page.template = b.template;
             await savePage(env, page); break;
           }
-          case "deletePage":
-            await write(env, [env.DB.prepare("DELETE FROM pages WHERE num = ?").bind(Number(b.num))]); break;
+          case "deletePage": {
+            const gone = await getPage(env, b.num);
+            const stmts = [env.DB.prepare("DELETE FROM pages WHERE num = ?").bind(Number(b.num))];
+            const left = gone?.spread ? await getPage(env, gone.spread) : null;
+            if (left) { left.spread = null; stmts.push(...pageStmts(env, [left])); }
+            await write(env, stmts); break;
+          }
+          case "makeSpread": {
+            const x = await getPage(env, b.a), y = await getPage(env, b.b);
+            if (!x || !y) return fail("Both page numbers must exist.");
+            if (x.num === y.num) return fail("Pick two different pages.");
+            if (x.spread || y.spread) return fail(`Page ${x.spread ? x.num : y.num} is already part of a spread. Unmake that spread first.`);
+            const [lead, mate] = x.num < y.num ? [x, y] : [y, x];
+            const started = (p) => STEPS.some((s) => Object.keys(p.proof?.[s] || {}).length) || p.final?.approved;
+            if (started(lead) || started(mate)) return fail(`Page ${started(lead) ? lead.num : mate.num} already has proofing started. Reset its proofs before joining it to a spread.`);
+            const crew = [...new Set([...lead.assignees, ...mate.assignees])];
+            if (crew.length > 3) return fail("Together these pages have more than 3 students. Remove some students first.");
+            const dl = lead.deadline ?? mate.deadline ?? null;
+            lead.spread = mate.num; mate.spread = lead.num;
+            lead.assignees = [...crew]; mate.assignees = [...crew];
+            lead.deadline = dl; mate.deadline = dl;
+            mate.requests = [];                                   // requests are made on the lead page only
+            lead.requests = (lead.requests || []).filter((r) => !r.name || !crew.includes(r.name));
+            await write(env, pageStmts(env, [lead, mate])); break;
+          }
+          case "unmakeSpread": {
+            const x = await getPage(env, b.page);
+            if (!x || !x.spread) return fail("That page isn't part of a spread.");
+            const y = await getPage(env, x.spread);
+            x.spread = null; if (y) y.spread = null;
+            await write(env, pageStmts(env, y ? [x, y] : [x])); break;
+          }
           case "import": {
             // Accepts the data copied from the old Netlify site (its /api/state response).
             const d = b.data || {}, st = d.settings || {};
