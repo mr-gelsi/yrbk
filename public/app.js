@@ -1,7 +1,7 @@
 import {
   CATS, CAT_LABEL, STEPS, STEP_LABEL, STAGE_LABEL, BENCH, BENCH_LABEL,
   taskList, pageProgress, stage, overall, deadlineSummary,
-  daysUntil, isOverdue, furthestAlong, topProofers, priorityBoard, PRIORITY, AWARD_LEGEND,
+  isLead, pgNum, pgTitle, daysUntil, isOverdue, furthestAlong, topProofers, priorityBoard, PRIORITY, AWARD_LEGEND,
 } from "./logic.js";
 
 // ---------- state ----------
@@ -87,7 +87,8 @@ function renderNav() {
 
 // ---------- helpers for views ----------
 const bar = (pct, cls = "") => `<div class="bar ${cls}"><i style="width:${Math.min(100, pct)}%"></i></div>`;
-const stagePill = (p) => { const s = stage(p, T()); return `<span class="stagepill s-${s}">${STAGE_LABEL[s]}</span>`; };
+const stagePill = (p) => { const s = stage(p, T(), S.pages); return `<span class="stagepill s-${s}">${STAGE_LABEL[s]}</span>`; };
+const spreadChip = (p) => (p.spread ? ` <span class="chip prog" title="Designed together with page ${p.spread}">↔ Spread with ${p.spread}</span>` : "");
 const pageLink = (p) => `<a class="chip link" href="#/page/${p.num}">Pg ${p.num}</a>`;
 const stat = (l, v, n = "") => `<div class="card stat"><div class="lbl">${l}</div><div class="val">${v}</div><div class="note">${n}</div></div>`;
 const medal = (i) => (i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : `${i + 1}.`);
@@ -116,7 +117,7 @@ function viewHome() {
   const hr = new Date().getHours();
   const greet = hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
   const stages = { building: 0, first: 0, second: 0, editor: 0, final: 0, done: 0 };
-  S.pages.forEach((p) => stages[stage(p, T())]++);
+  S.pages.forEach((p) => stages[stage(p, T(), S.pages)]++);
   const mine = isAdv() ? [] : S.pages.filter((p) => p.assignees.includes(S.me.name));
   const unassigned = S.pages.filter((p) => !p.assignees.length).length;
   const pendReq = isReviewer() ? S.pages.reduce((n, p) => n + pendingReqs(p).length, 0) : 0;
@@ -152,7 +153,7 @@ function viewPages() {
   let list = S.pages.filter((p) => {
     if (u.pagesFilter === "mine" && !p.assignees.includes(S.me.name)) return false;
     if (u.pagesFilter === "unassigned" && p.assignees.length) return false;
-    if (["building", "first", "second", "editor", "final", "done"].includes(u.pagesFilter) && stage(p, T()) !== u.pagesFilter) return false;
+    if (["building", "first", "second", "editor", "final", "done"].includes(u.pagesFilter) && stage(p, T(), S.pages) !== u.pagesFilter) return false;
     const q = u.pagesSearch.toLowerCase();
     return !q || p.content.toLowerCase().includes(q) || String(p.num) === q || p.assignees.some((a) => a.toLowerCase().includes(q));
   });
@@ -160,7 +161,7 @@ function viewPages() {
   <div class="toolbar"><input type="text" id="psearch" placeholder="Search page, topic, or student" value="${esc(u.pagesSearch)}">
     <select id="pfilter">${[["all", "All pages"], ["mine", "My pages"], ["unassigned", "Unassigned"], ...Object.entries(STAGE_LABEL)].map(([k, v]) => `<option value="${k}" ${u.pagesFilter === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
   <div class="card tablewrap"><table><thead><tr><th>Pg</th><th>Content</th><th>Deadline</th><th>Students</th><th style="width:22%">Progress</th><th>Stage</th></tr></thead><tbody>
-  ${list.map((p) => { const g = pageProgress(p, T()); return `<tr class="click" data-go="page/${p.num}"><td><b>${p.num}</b></td><td>${esc(p.content)}</td><td>${setOf(p) ? esc(setOf(p).name) : '<span class="muted">—</span>'}</td><td>${p.assignees.map((a) => `<span class="chip">${esc(a)}</span>`).join("") || '<span class="muted">—</span>'}</td><td>${bar(g.pct, "sm")}<span class="small muted">${g.pct}%</span></td><td>${stagePill(p)}</td></tr>`; }).join("") || `<tr><td colspan="6" class="empty">No pages match.</td></tr>`}
+  ${list.map((p) => { const g = pageProgress(p, T()); return `<tr class="click" data-go="page/${p.num}"><td><b>${p.num}</b></td><td>${esc(p.content)}${spreadChip(p)}</td><td>${setOf(p) ? esc(setOf(p).name) : '<span class="muted">—</span>'}</td><td>${p.assignees.map((a) => `<span class="chip">${esc(a)}</span>`).join("") || '<span class="muted">—</span>'}</td><td>${bar(g.pct, "sm")}<span class="small muted">${g.pct}%</span></td><td>${stagePill(p)}</td></tr>`; }).join("") || `<tr><td colspan="6" class="empty">No pages match.</td></tr>`}
   </tbody></table></div>`;
 }
 
@@ -171,6 +172,7 @@ function viewPage(n) {
   const sp = S.ui.sprint;
   const ds = setOf(p); const dl = ds?.dates?.["s" + sp] || "";
   return `<p><a href="#/pages">← All pages</a></p><h1>Page ${p.num}: ${esc(p.content)}</h1>
+  ${p.spread ? `<div class="banner" style="background:#eef4ff;border-color:#c7d8fb;color:#1e3a8a">This page is a <b>spread</b> with <a href="#/page/${p.spread}">page ${p.spread}</a>. You're assigned to both pages, each has its own checklist, and the two are proofed together once both are finished.</div>` : ""}
   <p class="sub">${p.assignees.map((a) => `<span class="chip">${esc(a)}</span>`).join("") || "No students assigned yet"} ${stagePill(p)}</p>
   <div class="card"><div class="row" style="border:0;padding:0 0 8px"><span>Overall (${g.allDone}/${g.allTotal} boxes, includes proofs)</span><b>${g.pct}%</b></div>${bar(g.pct)}
     ${!edit ? '<p class="muted small" style="margin:12px 0 0">You can view this page, but only the assigned students can check boxes.</p>' : ""}</div>
@@ -221,7 +223,7 @@ function viewAssign() {
       <select id="adlf"><option value="">All deadlines</option>${sets().map((s) => `<option value="${s.id}" ${a.dl === String(s.id) ? "selected" : ""}>${esc(s.name)}</option>`).join("")}<option value="none" ${a.dl === "none" ? "selected" : ""}>No deadline</option></select>
       <label style="display:flex;gap:8px;align-items:center;flex:none"><input type="checkbox" id="aun" ${a.unassigned ? "checked" : ""}> Unassigned only</label></div>
     <div class="card tablewrap" style="padding:8px"><table><thead><tr><th><input type="checkbox" id="aall" aria-label="Select all shown"></th><th>Pg</th><th>Content</th><th>Deadline</th><th>Student 1</th><th>Student 2</th><th>Student 3</th></tr></thead><tbody>
-    ${list.map((p) => `<tr><td><input type="checkbox" class="arow" value="${p.num}" ${a.sel.has(p.num) ? "checked" : ""}></td><td><b>${p.num}</b></td><td>${esc(p.content)}</td><td><select class="adl" data-page="${p.num}" aria-label="Deadline for page ${p.num}">${dlopts(p.deadline)}</select></td>${[0, 1, 2].map((i) => `<td><select class="aslot" data-page="${p.num}" data-slot="${i}" aria-label="Student ${i + 1} for page ${p.num}">${opts(p.assignees[i])}</select></td>`).join("")}</tr>`).join("") || '<tr><td colspan="7" class="empty">No pages match.</td></tr>'}
+    ${list.map((p) => `<tr><td><input type="checkbox" class="arow" value="${p.num}" ${a.sel.has(p.num) ? "checked" : ""}></td><td><b>${p.num}</b></td><td>${esc(p.content)}${spreadChip(p)}</td><td><select class="adl" data-page="${p.num}" aria-label="Deadline for page ${p.num}">${dlopts(p.deadline)}</select></td>${[0, 1, 2].map((i) => `<td><select class="aslot" data-page="${p.num}" data-slot="${i}" aria-label="Student ${i + 1} for page ${p.num}">${opts(p.assignees[i])}</select></td>`).join("")}</tr>`).join("") || '<tr><td colspan="7" class="empty">No pages match.</td></tr>'}
     </tbody></table></div></div>
     <div><div class="card"><h2>Pages per deadline</h2>${sets().map((s) => `<div class="row"><span>${esc(s.name)}</span><b>${S.pages.filter((p) => p.deadline === s.id).length}</b></div>`).join("")}<div class="row"><span>No deadline</span><b class="${noDl ? "zero" : ""}">${noDl}</b></div></div>
     <div class="card workload"><h2>Workload</h2><p class="small muted">Pages per student</p>${load.sort((x, y) => x.n - y.n || x.name.localeCompare(y.name)).map((l) => `<div class="row"><span>${esc(l.name)}</span><b class="${l.n === 0 ? "zero" : ""}">${l.n}</b></div>`).join("")}</div></div></div>`;
@@ -311,10 +313,10 @@ function viewRequests() {
   if (S.pages.some((p) => p.deadline == null || !sets().some((s) => s.id === p.deadline))) dtabs.push({ id: "none", name: "No deadline" });
   const dl = dtabs.find((d) => d.id === String(S.ui.reqDl)) || dtabs[0] || { id: "none", name: "No deadline" };
   const inTab = (p) => (dl.id === "none" ? !sets().some((s) => s.id === p.deadline) : String(p.deadline) === dl.id);
-  const tabPages = S.pages.filter(inTab);
+  const tabPages = S.pages.filter((p) => inTab(p) && isLead(p));   // a spread is one item, listed under its lower page
   const used = (as2) => tabPages.map((p) => ({ p, r: (p.requests || []).find((r) => sameReq(r, as2) && r.status !== "declined") })).filter((x) => x.r);
   const dtabBar = `<div class="seg" style="flex-wrap:wrap">${dtabs.map((d) => {
-    const pgs = S.pages.filter((p) => (d.id === "none" ? !sets().some((s) => s.id === p.deadline) : String(p.deadline) === d.id));
+    const pgs = S.pages.filter((p) => isLead(p) && (d.id === "none" ? !sets().some((s) => s.id === p.deadline) : String(p.deadline) === d.id));
     const badge = tab === "review" ? pgs.reduce((n, p) => n + pendingReqs(p).length, 0) : pgs.filter((p) => (p.requests || []).some((r) => sameReq(r, as) && r.status !== "declined")).length + "/3";
     return `<button data-rdl="${d.id}" class="${d.id === dl.id ? "on" : ""}">${esc(d.name)} (${badge})</button>`; }).join("")}</div>`;
 
@@ -333,7 +335,7 @@ function viewRequests() {
     const canAdd = open && !(as === "team" && team.members.length < 2);
     const rows = tabPages.filter((p) => !members.some((m) => p.assignees.includes(m)) && (!f.group || p.content === f.group) && (!q || p.content.toLowerCase().includes(q) || String(p.num) === q));
     const picks = `<div class="picks">${[1, 2, 3].map((n) => { const x = byRank(n);
-      return `<div class="pick rk${n}"><span class="small">${RANK_LABEL[n]}</span>${x ? `<b>Page ${x.p.num}</b><span class="small">${esc(x.p.content)}</span><br><button class="btn sm" data-req="remove" data-as="${as}" data-page="${x.p.num}">Withdraw</button>` : '<b class="muted">Not chosen yet</b>'}</div>`; }).join("")}</div>`;
+      return `<div class="pick rk${n}"><span class="small">${RANK_LABEL[n]}</span>${x ? `<b>${pgTitle(x.p)}</b><span class="small">${esc(x.p.content)}</span><br><button class="btn sm" data-req="remove" data-as="${as}" data-page="${x.p.num}">Withdraw</button>` : '<b class="muted">Not chosen yet</b>'}</div>`; }).join("")}</div>`;
     const toggle = team ? `<div class="seg"><button data-ras="me" class="${as === "me" ? "on" : ""}">Just me</button><button data-ras="team" class="${as === "team" ? "on" : ""}">My team</button></div>` : "";
     main = `<div class="banner" style="background:${open ? "#eef4ff" : "#fff7e6"}">${open ? `Requests are <b>open</b>.` : "Requests are <b>closed</b> right now. Your advisor will open them again."} Pick a <b>1st, 2nd and 3rd choice</b> for each deadline. ${as === "team" ? "You're requesting <b>as your team</b>. " : ""}Priority goes to students with the most points.</div>
       ${as === "team" && team.members.length < 2 ? '<div class="banner" style="background:#fff7e6">Your team needs at least 2 students before it can request pages.</div>' : ""}
@@ -347,7 +349,7 @@ function viewRequests() {
         else if (mine) act = `<div class="rkgroup">${[1, 2, 3].map((n) => `<button class="rk-btn rk${n} ${mine.rank === n ? "sel" : ""}" data-rank="${n}" data-page="${p.num}" data-mine="1" aria-label="Make page ${p.num} your ${RANK_LABEL[n]}">${n}</button>`).join("")}<button class="btn sm" data-req="remove" data-as="${as}" data-page="${p.num}">Withdraw</button></div>`;
         else if (noRoom) act = `<span class="chip">${as === "team" ? "No room for your team" : "Page full"}</span>`;
         else act = `<div class="rkgroup">${[1, 2, 3].map((n) => `<button class="rk-btn rk${n}" data-rank="${n}" data-page="${p.num}" aria-label="Request page ${p.num} as your ${RANK_LABEL[n]}" ${canAdd && !byRank(n) ? "" : "disabled"}>${n}</button>`).join("")}</div>`;
-        return `<tr><td><b>${p.num}</b></td><td>${esc(p.content)}</td><td>${p.assignees.map((x) => `<span class="chip">${esc(x)}</span>`).join("") || '<span class="muted">Open</span>'} <span class="small muted">${p.assignees.length}/3</span></td><td>${cnt || '<span class="muted">0</span>'}</td><td>${act}</td></tr>`; }).join("") || '<tr><td colspan="5" class="empty">No pages match.</td></tr>'}
+        return `<tr><td><b>${pgNum(p)}</b></td><td>${esc(p.content)}${p.spread ? ' <span class="chip prog">Spread</span>' : ""}</td><td>${p.assignees.map((x) => `<span class="chip">${esc(x)}</span>`).join("") || '<span class="muted">Open</span>'} <span class="small muted">${p.assignees.length}/3</span></td><td>${cnt || '<span class="muted">0</span>'}</td><td>${act}</td></tr>`; }).join("") || '<tr><td colspan="5" class="empty">No pages match.</td></tr>'}
       </tbody></table></div>`;
   } else {
     const matches = (r) => !f.student || reqMembers(r).includes(f.student);
@@ -358,7 +360,7 @@ function viewRequests() {
         <select id="rsort"><option value="points" ${f.sort === "points" ? "selected" : ""}>Sort: highest points first</option><option value="choice" ${f.sort === "choice" ? "selected" : ""}>Sort: 1st choices first</option></select></div>
       ${reqPages.map((p) => { const full = p.assignees.length >= 3;
         const rs = p.requests.filter(matches).sort((x, y) => (f.sort === "choice" ? (x.rank || 9) - (y.rank || 9) || pts(y) - pts(x) : pts(y) - pts(x) || (x.rank || 9) - (y.rank || 9)) || x.at - y.at);
-        return `<div class="proofcard"><header><div><b>Page ${p.num}</b> — ${esc(p.content)} ${setOf(p) ? `<span class="chip">${esc(setOf(p).name)}</span>` : ""}<br>${p.assignees.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}<span class="small muted"> ${p.assignees.length}/3 students</span></div>${full ? '<span class="chip late">Page full</span>' : ""}</header>
+        return `<div class="proofcard"><header><div><b>${pgTitle(p)}</b> — ${esc(p.content)} ${setOf(p) ? `<span class="chip">${esc(setOf(p).name)}</span>` : ""}<br>${p.assignees.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}<span class="small muted"> ${p.assignees.length}/3 students</span></div>${full ? '<span class="chip late">Page full</span>' : ""}</header>
         ${rs.map((r) => { const m = reqMembers(r); const declined = r.status === "declined"; const self = !isAdv() && m.includes(S.me.name);
           const room = 3 - p.assignees.length, need = m.filter((x) => !p.assignees.includes(x)).length;
           const who = r.team ? `👥 ${m.map((x) => `<b>${esc(x)}</b> ${awardIcons(by.get(x))}`).join(", ") || "<b>Team</b>"}` : `<b>${esc(r.name)}</b> ${awardIcons(by.get(r.name))}`;
@@ -369,7 +371,13 @@ function viewRequests() {
   }
   const tabs = reviewer && !isAdv() ? `<div class="seg"><button data-rtab="request" class="${tab === "request" ? "on" : ""}">Request pages</button><button data-rtab="review" class="${tab === "review" ? "on" : ""}">Review requests (${S.pages.reduce((n, p) => n + pendingReqs(p).length, 0)})</button></div>` : "";
   return `<h1>Page Requests</h1><p class="sub">${tab === "request" ? "Rank the pages you'd like to work on, for each deadline." : "Pick students or teams from the request list and assign them pages."}</p>${tabs}${dtabBar}
-  <div class="assign"><div>${main}</div><div>${tab === "request" ? teamCard() : ""}${boardCard}</div></div>`;
+  <div class="assign"><div>${main}</div><div>${tab === "request" ? teamCard() : resetCard()}${boardCard}</div></div>`;
+}
+
+// ----- reset (advisor and editors) -----
+function resetCard() {
+  return `<div class="card"><h2>🔄 Reset</h2><p class="small muted">Start a new round. Checklists and proofs are not touched. Teams stay.</p>
+    <div class="actions" style="display:grid;gap:8px"><button class="btn sm" data-reset="requests">Clear all requests</button><button class="btn sm" data-reset="assignments">Clear all assignments</button><button class="btn red sm" data-reset="both">Reset requests and assignments</button></div></div>`;
 }
 
 // ----- proof -----
@@ -390,28 +398,28 @@ function proofCard(p, step) {
     if (isAssignee || isAdv()) actions += `<button class="btn red sm" data-proof="fixed" data-page="${p.num}" data-step="${step}">Edits made</button> `;
     if (isAdv()) actions += `<button class="btn sm" data-proof="reset" data-page="${p.num}" data-step="${step}">Reset step</button>`;
   }
-  return `<div class="proofcard"><header><div><b>Page ${p.num}</b> — ${esc(p.content)}<br>${p.assignees.map((a) => `<span class="chip">${esc(a)}</span>`).join("")}</div>
+  return `<div class="proofcard"><header><div><b>${pgTitle(p)}</b> — ${esc(p.content)}${p.spread ? ' <span class="chip prog">Proofed as one</span>' : ""}<br>${p.assignees.map((a) => `<span class="chip">${esc(a)}</span>`).join("")}</div>
     <div>${rec.proofer ? `<span class="chip prog">Proofer: ${esc(rec.proofer)}</span>` : '<span class="chip">Open</span>'}</div></header>
     ${rec.proofer ? (isProofer && !rec.fixed ? `<textarea data-notes="${p.num}" data-step="${step}" placeholder="List the edits the designer should make…">${esc(rec.notes)}</textarea><button class="btn sm" data-savenotes="${p.num}" data-step="${step}">Save notes</button>` : `<div class="notes">${rec.notes ? esc(rec.notes) : '<span class="muted">No notes yet.</span>'}</div>${isAssignee ? '<div class="small muted">Make the edits, then click “Edits made.”</div>' : ""}`) : ""}
     <div class="actions" style="margin-top:10px">${actions}</div></div>`;
 }
 function viewProof() {
   const tab = S.ui.proofTab; const me = S.me.name;
-  const building = S.pages.filter((p) => stage(p, T()) === "building" && pageProgress(p, T()).total).length;
-  const by = (s) => S.pages.filter((p) => stage(p, T()) === s);
+  const building = S.pages.filter((p) => stage(p, T(), S.pages) === "building" && pageProgress(p, T()).total).length;
+  const by = (s) => S.pages.filter((p) => isLead(p) && stage(p, T(), S.pages) === s);   // a spread is proofed as one item
   const tabs = [...STEPS, ...(isAdv() ? ["final"] : [])];
-  const mineClaimed = STEPS.flatMap((s) => S.pages.filter((p) => p.proof[s]?.proofer === me && !p.proof[s].fixed).map((p) => ({ p, s })));
-  const fixes = STEPS.flatMap((s) => S.pages.filter((p) => p.assignees.includes(me) && p.proof[s]?.proofer && !p.proof[s].fixed).map((p) => ({ p, s })));
+  const mineClaimed = STEPS.flatMap((s) => S.pages.filter((p) => isLead(p) && p.proof[s]?.proofer === me && !p.proof[s].fixed).map((p) => ({ p, s })));
+  const fixes = STEPS.flatMap((s) => S.pages.filter((p) => isLead(p) && p.assignees.includes(me) && p.proof[s]?.proofer && !p.proof[s].fixed).map((p) => ({ p, s })));
   let body = "";
   if (tab === "final") {
-    body = by("final").map((p) => `<div class="proofcard"><header><div><b>Page ${p.num}</b> — ${esc(p.content)}</div><button class="btn red sm" data-final="${p.num}">Approve page</button></header></div>`).join("") || '<div class="empty">No pages waiting for approval.</div>';
-    body += S.pages.filter((p) => p.final?.approved).map((p) => `<div class="proofcard"><b>Page ${p.num}</b> — ${esc(p.content)} <span class="chip done">Approved</span> <button class="btn sm" data-unapprove="${p.num}">Undo</button></div>`).join("");
+    body = by("final").map((p) => `<div class="proofcard"><header><div><b>${pgTitle(p)}</b> — ${esc(p.content)}</div><button class="btn red sm" data-final="${p.num}">Approve ${p.spread ? "spread" : "page"}</button></header></div>`).join("") || '<div class="empty">No pages waiting for approval.</div>';
+    body += S.pages.filter((p) => isLead(p) && p.final?.approved).map((p) => `<div class="proofcard"><b>${pgTitle(p)}</b> — ${esc(p.content)} <span class="chip done">Approved</span> <button class="btn sm" data-unapprove="${p.num}">Undo</button></div>`).join("");
   } else {
     body = by(tab).map((p) => proofCard(p, tab)).join("") || `<div class="empty">No pages in ${STEP_LABEL[tab]} yet. Pages show up here once every sprint box is checked${tab !== "first" ? " and the earlier proof is done" : ""}.</div>`;
   }
   return `<h1>Pages to Proof</h1><p class="sub">${building} pages are still being built. A page appears here when all its boxes are checked.</p>
-  ${fixes.length ? `<div class="banner"><b>Edits to fix on your pages:</b> ${fixes.map(({ p, s }) => `Page ${p.num} (${STEP_LABEL[s]})`).join(", ")}</div>` : ""}
-  ${mineClaimed.length ? `<div class="banner" style="background:#eef4ff;border-color:#c7d8fb;color:#1e3a8a"><b>You're proofing:</b> ${mineClaimed.map(({ p, s }) => `Page ${p.num} (${STEP_LABEL[s]})`).join(", ")}</div>` : ""}
+  ${fixes.length ? `<div class="banner"><b>Edits to fix on your pages:</b> ${fixes.map(({ p, s }) => `${pgTitle(p)} (${STEP_LABEL[s]})`).join(", ")}</div>` : ""}
+  ${mineClaimed.length ? `<div class="banner" style="background:#eef4ff;border-color:#c7d8fb;color:#1e3a8a"><b>You're proofing:</b> ${mineClaimed.map(({ p, s }) => `${pgTitle(p)} (${STEP_LABEL[s]})`).join(", ")}</div>` : ""}
   <div class="seg">${tabs.map((s) => `<button data-ptab="${s}" class="${tab === s ? "on" : ""}">${s === "final" ? "Final approval" : STEP_LABEL[s]} (${by(s).length})</button>`).join("")}</div>${body}`;
 }
 
@@ -440,7 +448,7 @@ function viewDeadlines() {
   <div class="toolbar"><select id="dlstudent"><option value="">All students' pages</option>${S.roster.map((r) => `<option ${f.student === r.name ? "selected" : ""}>${esc(r.name)}</option>`).join("")}</select>
   <label style="display:flex;gap:8px;align-items:center;flex:none"><input type="checkbox" id="dlover" ${f.overdue ? "checked" : ""}> Overdue pages only</label></div>
   ${sums.map((d) => {
-    let items = d.pages.map((p) => { const g = pageProgress(p, T()); const st = stage(p, T());
+    let items = d.pages.map((p) => { const g = pageProgress(p, T()); const st = stage(p, T(), S.pages);
       return { p, cls: st === "done" || st === "final" ? "done" : d.overdue ? "late" : g.pct > 0 ? "prog" : "" }; });
     if (f.student) items = items.filter((i) => i.p.assignees.includes(f.student));
     if (f.overdue) items = items.filter((i) => i.cls === "late");
@@ -467,6 +475,11 @@ function viewAdmin() {
     <p class="small muted">Each student gets 3 ranked choices per deadline (1st green, 2nd yellow, 3rd red). Each team gets its own 3.</p><button class="btn red" id="savereq">Save request settings</button></div>
   <div class="card"><h2>Teams</h2><p class="small muted">Students create teams on the Page Requests tab. Disbanding a team removes its page requests.</p>
     ${S.teams.map((t) => `<div class="row"><span>${t.members.map((m) => `<span class="chip">${esc(m)}</span>`).join("")}<span class="small muted"> code <b>${esc(t.code || "")}</b></span></span><button class="btn sm" data-team="disband" data-id="${esc(t.id)}">Disband</button></div>`).join("") || '<div class="empty">No teams yet.</div>'}</div>
+  <div class="card"><h2>Spreads</h2><p class="small muted">A spread is two pages designed together. Students assigned to a spread get both pages, it uses one request choice, and it is proofed as one item. Each page still counts as a page in the totals.</p>
+    ${S.pages.filter(isLead).filter((p) => p.spread).map((p) => `<div class="row"><span><b>${pgTitle(p)}</b> — ${esc(p.content)}</span><button class="btn sm" data-unspread="${p.num}">Unmake</button></div>`).join("") || '<div class="empty">No spreads yet.</div>'}
+    <div class="toolbar" style="margin-top:12px"><input type="number" id="spa" placeholder="First page #" aria-label="First page number"><input type="number" id="spb" placeholder="Second page #" aria-label="Second page number"><button class="btn red" id="mkspread">Make spread</button></div>
+    <p class="small muted" style="margin:6px 0 0">You can also mark several at once: type pairs like <code>4-5, 6-7, 10-11</code>.</p><input type="text" id="sppairs" placeholder="4-5, 6-7, 10-11" style="margin-top:8px"><button class="btn" id="mkspreads" style="margin-top:8px">Make these spreads</button></div>
+  ${resetCard()}
   <div class="card"><h2>Import from the old site</h2><p class="small muted">Replaces the roster, settings, and matching pages with the old site's data. Skip this if you're starting fresh.</p>${importHelp()}</div>
   <div class="card"><h2>Roster</h2><p class="small muted">Check “Editor” for students allowed to do the Editor Proof. Removing a student also removes them from any pages.</p>
     <div class="tablewrap"><table><tbody>${S.roster.map((r, i) => `<tr><td>${esc(r.name)}</td><td><label><input type="checkbox" data-editor="${i}" ${r.editor ? "checked" : ""}> Editor</label></td><td><button class="btn sm" data-rmstud="${i}">Remove</button></td></tr>`).join("")}</tbody></table></div>
@@ -499,15 +512,15 @@ document.addEventListener("click", async (e) => {
   if ((t = el("data-proof"))) {
     if (t.dataset.proof === "reset" && !confirm("Reset this step and every step after it?")) return;
     const d = await api("proof", { page: +t.dataset.page, step: t.dataset.step, action: t.dataset.proof });
-    if (d) { mergePage(d.page); render(); } return;
+    if (d) { (d.pages || [d.page]).forEach(mergePage); render(); } return;
   }
   if ((t = el("data-savenotes"))) {
     const ta = document.querySelector(`textarea[data-notes="${t.dataset.savenotes}"][data-step="${t.dataset.step}"]`);
     const d = await api("proof", { page: +t.dataset.savenotes, step: t.dataset.step, action: "notes", notes: ta.value });
-    if (d) { mergePage(d.page); toast("Notes saved."); } return;
+    if (d) { (d.pages || [d.page]).forEach(mergePage); toast("Notes saved."); } return;
   }
-  if ((t = el("data-final"))) { const d = await api("final", { page: +t.dataset.final, approve: true }); if (d) { mergePage(d.page); render(); } return; }
-  if ((t = el("data-unapprove"))) { const d = await api("final", { page: +t.dataset.unapprove, approve: false }); if (d) { mergePage(d.page); render(); } return; }
+  if ((t = el("data-final"))) { const d = await api("final", { page: +t.dataset.final, approve: true }); if (d) { (d.pages || [d.page]).forEach(mergePage); render(); } return; }
+  if ((t = el("data-unapprove"))) { const d = await api("final", { page: +t.dataset.unapprove, approve: false }); if (d) { (d.pages || [d.page]).forEach(mergePage); render(); } return; }
   if ((t = el("data-rtab"))) { S.ui.reqTab = t.dataset.rtab; render(); return; }
   if ((t = el("data-rdl"))) { S.ui.reqDl = t.dataset.rdl; render(); return; }
   if ((t = el("data-ras"))) { S.ui.reqAs = t.dataset.ras; render(); return; }
@@ -526,7 +539,7 @@ document.addEventListener("click", async (e) => {
   }
   if ((t = el("data-grant"))) {
     const d = await api("grant", { page: +t.dataset.page, student: t.dataset.student, team: t.dataset.gteam, action: t.dataset.grant });
-    if (d) { mergePage(d.page); toast(t.dataset.grant === "assign" ? `${t.dataset.gteam ? "Team" : t.dataset.student} assigned to page ${t.dataset.page}.` : "Request declined."); render(); } return;
+    if (d) { (d.pages || [d.page]).forEach(mergePage); toast(t.dataset.grant === "assign" ? `${t.dataset.gteam ? "Team" : t.dataset.student} assigned to page ${t.dataset.page}.` : "Request declined."); render(); } return;
   }
   if (e.target.id === "doimport") {
     const txt = $("#importtext").value.trim(); if (!txt) return toast("Paste the copied data first.", true);
@@ -534,6 +547,20 @@ document.addEventListener("click", async (e) => {
     if (!confirm("Import this data into your site?")) return;
     if (await admin({ action: "import", data })) { toast("Data imported."); S.version = undefined; render(); } return;
   }
+  if ((t = el("data-reset"))) {
+    const what = t.dataset.reset;
+    const msg = what === "requests" ? "Clear EVERY page request?" : what === "assignments" ? "Remove EVERY student from EVERY page?" : "Clear every page request AND remove every student from every page?";
+    if (!confirm(msg + " This can't be undone.")) return;
+    const d = await api("reset", { what });
+    if (d) { S.pages = d.pages; S.version = undefined; toast(d.changed ? `Reset ${d.changed} page(s).` : "Nothing to reset."); render(); } return;
+  }
+  if (e.target.id === "mkspread" || e.target.id === "mkspreads") {
+    const pairs = e.target.id === "mkspread" ? [[+$("#spa").value, +$("#spb").value]] : $("#sppairs").value.split(",").map((s) => s.trim()).filter(Boolean).map((s) => s.split(/\s*[-&]\s*/).map(Number));
+    if (!pairs.length || pairs.some((p) => p.length !== 2 || !p[0] || !p[1])) return toast("Type two page numbers, like 4 and 5.", true);
+    for (const [x, y] of pairs) { if (!(await admin({ action: "makeSpread", a: x, b: y }))) return; }
+    toast(pairs.length === 1 ? "Spread created." : `${pairs.length} spreads created.`); render(); return;
+  }
+  if ((t = el("data-unspread"))) { if (await admin({ action: "unmakeSpread", page: +t.dataset.unspread })) { toast("Spread removed."); render(); } return; }
   if (e.target.id === "savereq") { if (await admin({ action: "setRequestOptions", open: $("#reqopen").checked })) toast("Request settings saved."); return; }
   if (e.target.id === "bapply") {
     const pages = bulkPages();

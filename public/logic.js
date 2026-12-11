@@ -52,8 +52,18 @@ export function pageProgress(page, templates) {
   };
 }
 
-export function stage(page, templates) {
+// A spread is two pages designed together. Each page has `spread` = the other page's number.
+// Spreads are proofed as one item, so a spread only reaches proofing once BOTH pages are finished.
+export const isLead = (p) => !(p.spread && p.spread < p.num);   // the lower-numbered page stands for the whole spread
+export const pgNum = (p) => (p.spread ? (Math.abs(p.spread - p.num) === 1 ? `${Math.min(p.num, p.spread)}–${Math.max(p.num, p.spread)}` : `${Math.min(p.num, p.spread)} & ${Math.max(p.num, p.spread)}`) : String(p.num));
+export const pgTitle = (p) => (p.spread ? "Pages " : "Page ") + pgNum(p);
+
+export function stage(page, templates, pages = []) {
   if (!pageProgress(page, templates).ready) return "building";
+  if (page.spread) {
+    const mate = pages.find((x) => x.num === page.spread);
+    if (mate && !pageProgress(mate, templates).ready) return "building";
+  }
   for (const s of STEPS) if (!page.proof?.[s]?.fixed) return s;
   return page.final?.approved ? "done" : "final";
 }
