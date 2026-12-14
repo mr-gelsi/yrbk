@@ -46,7 +46,7 @@ async function showLogin() {
   const r = await fetch("/api/roster").then((x) => x.json()).catch(() => ({ names: [] }));
   S.names = r.names || [];
   $("#login").innerHTML = `<form class="box" id="lf">
-    <div class="brand">📖 YEARBOOK HUB</div>
+    <div class="brand"><img src="/logo.png" alt="Yearbook logo" style="display:block;width:100%;max-width:170px;height:auto;margin:0 auto 10px;background:#fff;border-radius:12px;padding:8px;box-sizing:border-box">YEARBOOK HUB</div>
     <p class="muted">Sign in to track your pages.</p>
     <div id="studentFields">
       <label for="lname">Your name</label>
@@ -72,35 +72,6 @@ async function showLogin() {
   };
 }
 function signOut() { localStorage.removeItem("yh-creds"); showLogin(); }
-
-// ---------- branding: tab icon + logo above the name in the left panel ----------
-function applyBranding() {
-  try {
-    if (!document.querySelector('link[data-yh-icon]')) {
-      for (const [rel, href, extra] of [["icon", "/favicon.png", { type: "image/png" }], ["shortcut icon", "/favicon.ico", {}], ["apple-touch-icon", "/apple-touch-icon.png", {}]]) {
-        const l = document.createElement("link"); l.rel = rel; l.href = href; l.setAttribute("data-yh-icon", "1");
-        if (extra.type) l.type = extra.type;
-        document.head.appendChild(l);
-      }
-    }
-    const sb = document.querySelector("#sidebar");
-    if (!sb || sb.querySelector?.("[data-yh-logo]")) return;
-    // find the "Yearbook Hub" text in the left panel, drop the 📖 in front of it, and put the logo above it
-    const walk = (node, fn) => { for (const c of [...(node.childNodes || [])]) { if (c.nodeType === 3) fn(c); else walk(c, fn); } };
-    let label = null;
-    walk(sb, (tn) => {
-      if (/📖/u.test(tn.nodeValue)) tn.nodeValue = tn.nodeValue.replace(/📖\s*/gu, "");
-      if (!label && /yearbook\s*hub/i.test(tn.nodeValue)) label = tn;
-    });
-    if (!label) return;
-    const holder = label.parentNode;
-    const img = document.createElement("img");
-    img.src = "/logo.png"; img.alt = "Yearbook logo"; img.setAttribute("data-yh-logo", "1");
-    img.style.cssText = "display:block;width:100%;max-width:150px;height:auto;margin:0 0 10px;background:#fff;border-radius:12px;padding:8px;box-sizing:border-box";
-    holder.parentNode.insertBefore(img, holder);
-  } catch {}
-}
-applyBranding();
 
 // ---------- nav ----------
 const NAV = [
@@ -703,7 +674,6 @@ function render() {
   // keep scroll position when re-rendering the same route
   const y = window.scrollY; $("#view").innerHTML = html; window.scrollTo(0, y);
   $("#sidebar").classList.remove("open");
-  applyBranding();
 }
 window.addEventListener("hashchange", () => { S.route = location.hash.replace(/^#\//, "") || "home"; window.scrollTo(0, 0); render(); });
 $("#menuBtn").onclick = () => $("#sidebar").classList.toggle("open");
