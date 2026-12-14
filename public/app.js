@@ -5,7 +5,7 @@ import {
 } from "./logic.js";
 
 // ---------- state ----------
-const S = { settings: null, roster: [], pages: [], teams: [], me: null, names: [], route: "", ui: { assign: { sel: new Set(), filter: "", unassigned: false, student: "", group: "", dl: "" }, proofTab: "first", lbTab: "progress", pagesFilter: "all", pagesSearch: "", sprint: 1, dl: { overdue: false, student: "" }, reqTab: "request", reqDl: null, reqAs: "me", req: { search: "", group: "", student: "", sort: "points" } } };
+const S = { settings: null, roster: [], pages: [], teams: [], me: null, names: [], route: "", ui: { assign: { sel: new Set(), filter: "", unassigned: false, student: "", group: "", dl: "" }, proofTab: "first", lbTab: "progress", pagesFilter: "all", pagesSearch: "", sprint: 1, dl: { overdue: false, student: "" }, reqTab: "request", reqDl: null, loadDl: null, reqAs: "me", req: { search: "", group: "", student: "", sort: "points" } } };
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const isAdv = () => S.me?.role === "advisor";
@@ -376,18 +376,24 @@ function viewRequests() {
 
 // ----- every student and how many pages they have (advisor and editors) -----
 function studentLoadCard() {
+  // Counts are per deadline (one tab each), never an overall total.
+  const tabs = sets().map((s) => ({ id: String(s.id), name: s.name }));
+  if (S.pages.some((p) => !sets().some((s) => s.id === p.deadline))) tabs.push({ id: "none", name: "No deadline" });
+  const cur = tabs.find((t) => t.id === String(S.ui.loadDl)) || tabs[0] || { id: "none", name: "No deadline" };
+  const inDl = (p) => (cur.id === "none" ? !sets().some((s) => s.id === p.deadline) : String(p.deadline) === cur.id);
+  const dlPages = S.pages.filter(inDl);
   const rows = S.roster.map((r) => {
-    const mine = S.pages.filter((p) => p.assignees.includes(r.name));
+    const mine = dlPages.filter((p) => p.assignees.includes(r.name));
     const shared = mine.filter((p) => p.assignees.length > 1).length;
     const team = S.teams.find((t) => t.members.includes(r.name));
     return { name: r.name, editor: !!r.editor, n: mine.length, shared, solo: mine.length - shared, team };
   }).sort((x, y) => x.n - y.n || x.name.localeCompare(y.name));
   const none = rows.filter((r) => r.n === 0).length;
-  const open = S.pages.filter((p) => p.assignees.length < 3 && (!p.spread || p.spread > p.num)).length;
   return `<div class="card workload"><h2>👥 Students &amp; pages</h2>
-    <p class="small muted">${none ? `<b class="zero">${none}</b> of ${rows.length} students still need pages.` : `Every student has at least one page. 🎉`} Pages shared with a partner or group count for each student, and a spread counts as 2 pages. Fewest pages first.</p>
+    <div class="seg" style="flex-wrap:wrap">${tabs.map((t) => `<button data-ldl="${t.id}" class="${t.id === cur.id ? "on" : ""}">${esc(t.name)}</button>`).join("")}</div>
+    <p class="small muted">${dlPages.length ? (none ? `<b class="zero">${none}</b> of ${rows.length} students have no pages in ${esc(cur.name)}.` : `Every student has a page in ${esc(cur.name)}. 🎉`) : `No pages are on ${esc(cur.name)} yet.`} Counts are for this deadline only. Shared pages count for each student, and a spread counts as 2 pages. Fewest first.</p>
     <div style="max-height:440px;overflow:auto">${rows.map((r) => `<div class="row"><span>${esc(r.name)}${r.editor ? ' <span class="small" title="Editor">✏️</span>' : ""}${r.team ? ` <span class="small" title="Team: ${esc(r.team.members.join(", "))}">👥</span>` : ""}${r.n ? `<br><span class="small muted">${r.solo} on their own • ${r.shared} shared</span>` : ""}</span><b class="${r.n === 0 ? "zero" : ""}">${r.n}</b></div>`).join("")}</div>
-    <p class="small muted" style="margin:8px 0 0">Total pages: ${S.pages.length}. 👥 = on a team.</p></div>`;
+    <p class="small muted" style="margin:8px 0 0">${esc(cur.name)} has ${dlPages.length} page${dlPages.length === 1 ? "" : "s"}. ✏️ = editor, 👥 = on a team.</p></div>`;
 }
 
 // ----- reset (advisor and editors) -----
@@ -539,6 +545,7 @@ document.addEventListener("click", async (e) => {
   if ((t = el("data-unapprove"))) { const d = await api("final", { page: +t.dataset.unapprove, approve: false }); if (d) { (d.pages || [d.page]).forEach(mergePage); render(); } return; }
   if ((t = el("data-rtab"))) { S.ui.reqTab = t.dataset.rtab; render(); return; }
   if ((t = el("data-rdl"))) { S.ui.reqDl = t.dataset.rdl; render(); return; }
+  if ((t = el("data-ldl"))) { S.ui.loadDl = t.dataset.ldl; render(); return; }
   if ((t = el("data-ras"))) { S.ui.reqAs = t.dataset.ras; render(); return; }
   if ((t = el("data-rank"))) {
     const as = currentAs();
