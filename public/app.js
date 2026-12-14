@@ -226,7 +226,7 @@ function viewAssign() {
     ${list.map((p) => `<tr><td><input type="checkbox" class="arow" value="${p.num}" ${a.sel.has(p.num) ? "checked" : ""}></td><td><b>${p.num}</b></td><td>${esc(p.content)}${spreadChip(p)}</td><td><select class="adl" data-page="${p.num}" aria-label="Deadline for page ${p.num}">${dlopts(p.deadline)}</select></td>${[0, 1, 2].map((i) => `<td><select class="aslot" data-page="${p.num}" data-slot="${i}" aria-label="Student ${i + 1} for page ${p.num}">${opts(p.assignees[i])}</select></td>`).join("")}</tr>`).join("") || '<tr><td colspan="7" class="empty">No pages match.</td></tr>'}
     </tbody></table></div></div>
     <div><div class="card"><h2>Pages per deadline</h2>${sets().map((s) => `<div class="row"><span>${esc(s.name)}</span><b>${S.pages.filter((p) => p.deadline === s.id).length}</b></div>`).join("")}<div class="row"><span>No deadline</span><b class="${noDl ? "zero" : ""}">${noDl}</b></div></div>
-    <div class="card workload"><h2>Workload</h2><p class="small muted">Pages per student</p>${load.sort((x, y) => x.n - y.n || x.name.localeCompare(y.name)).map((l) => `<div class="row"><span>${esc(l.name)}</span><b class="${l.n === 0 ? "zero" : ""}">${l.n}</b></div>`).join("")}</div></div></div>`;
+    ${studentLoadCard()}</div></div>`;
 }
 function parseRange(str) {
   const out = new Set();
@@ -371,7 +371,23 @@ function viewRequests() {
   }
   const tabs = reviewer && !isAdv() ? `<div class="seg"><button data-rtab="request" class="${tab === "request" ? "on" : ""}">Request pages</button><button data-rtab="review" class="${tab === "review" ? "on" : ""}">Review requests (${S.pages.reduce((n, p) => n + pendingReqs(p).length, 0)})</button></div>` : "";
   return `<h1>Page Requests</h1><p class="sub">${tab === "request" ? "Rank the pages you'd like to work on, for each deadline." : "Pick students or teams from the request list and assign them pages."}</p>${tabs}${dtabBar}
-  <div class="assign"><div>${main}</div><div>${tab === "request" ? teamCard() : resetCard()}${boardCard}</div></div>`;
+  <div class="assign"><div>${main}</div><div>${tab === "request" ? teamCard() : resetCard() + studentLoadCard()}${boardCard}</div></div>`;
+}
+
+// ----- every student and how many pages they have (advisor and editors) -----
+function studentLoadCard() {
+  const rows = S.roster.map((r) => {
+    const mine = S.pages.filter((p) => p.assignees.includes(r.name));
+    const shared = mine.filter((p) => p.assignees.length > 1).length;
+    const team = S.teams.find((t) => t.members.includes(r.name));
+    return { name: r.name, editor: !!r.editor, n: mine.length, shared, solo: mine.length - shared, team };
+  }).sort((x, y) => x.n - y.n || x.name.localeCompare(y.name));
+  const none = rows.filter((r) => r.n === 0).length;
+  const open = S.pages.filter((p) => p.assignees.length < 3 && (!p.spread || p.spread > p.num)).length;
+  return `<div class="card workload"><h2>👥 Students &amp; pages</h2>
+    <p class="small muted">${none ? `<b class="zero">${none}</b> of ${rows.length} students still need pages.` : `Every student has at least one page. 🎉`} Pages shared with a partner or group count for each student, and a spread counts as 2 pages. Fewest pages first.</p>
+    <div style="max-height:440px;overflow:auto">${rows.map((r) => `<div class="row"><span>${esc(r.name)}${r.editor ? ' <span class="small" title="Editor">✏️</span>' : ""}${r.team ? ` <span class="small" title="Team: ${esc(r.team.members.join(", "))}">👥</span>` : ""}${r.n ? `<br><span class="small muted">${r.solo} on their own • ${r.shared} shared</span>` : ""}</span><b class="${r.n === 0 ? "zero" : ""}">${r.n}</b></div>`).join("")}</div>
+    <p class="small muted" style="margin:8px 0 0">Total pages: ${S.pages.length}. 👥 = on a team.</p></div>`;
 }
 
 // ----- reset (advisor and editors) -----
