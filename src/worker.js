@@ -1,6 +1,6 @@
 // Yearbook Hub API for Cloudflare Workers + D1 (SQLite). The web page itself is served from /public.
 import { SEED } from "./seed.js";
-import { newPage, stage, taskList, STEPS } from "../public/logic.js";
+import { newPage, stage, taskList, STEPS, MAX_ON_PAGE } from "../public/logic.js";
 
 const json = (data, status = 200) =>
   new Response(typeof data === "string" ? data : JSON.stringify(data), {
@@ -9,7 +9,9 @@ const json = (data, status = 200) =>
 const fail = (msg, status = 400) => json({ error: msg }, status);
 
 // ---------- teams & ranked page requests ----------
-const MAX_TEAM = 3, CHOICES = 3;
+const MAX_TEAM = MAX_ON_PAGE, CHOICES = 3;   // up to 4 students on a page, and up to 4 on a team
+// "grants" remember which ranked request an assignment came from (for the green / yellow / red circles).
+const pruneGrants = (p) => { if (p.grants) p.grants = p.grants.map((g) => ({ ...g, names: g.names.filter((n) => p.assignees.includes(n)) })).filter((g) => g.names.length); };
 const rkey = (r) => (r.team ? "t:" + r.team : "s:" + r.name);   // who made a request: a student or a team
 const groupOf = (p) => p.deadline ?? null;                       // each deadline has its own set of 3 choices
 const isActive = (r) => r.status !== "declined";                 // declined requests free up their choice
@@ -111,7 +113,7 @@ export default {
       const reviewer = isAdv || !!roster.find((r) => r.name === user.name)?.editor;
       const myTeam = meta.teams.find((t) => t.members.includes(user.name)) || null;
       // Students see only their own requests and their team's. Advisors and editors see everything.
-      const clean = (p) => reviewer ? p : { ...p, requests: (p.requests || []).filter((r) => r.name === user.name || (myTeam && r.team === myTeam.id)), requestCount: (p.requests || []).filter(isActive).length };
+      const clean = (p) => reviewer ? p : { ...p, requests: (p.requests || []).filter((r) => r.name === user.name || (myTeam && r.team === myTeam.id)), requestCount: (p.requests || []).filter(isActive).length, grants: undefined };
       // Join codes are only shown to the team's own members and to the advisor.
       const teamsFor = (list) => list.filter((t) => reviewer || t.members.includes(user.name))
         .map((t) => ({ id: t.id, members: t.members, ...(isAdv || t.members.includes(user.name) ? { code: t.code } : {}) }));
@@ -121,7 +123,7 @@ export default {
         if (v && Number(v) === meta.version) return json({ unchanged: true, version: meta.version });
         const rows = await rawPages(env);
         // Pages with no requests can be passed straight through, which keeps the work per request small.
-        const body = reviewer ? rows.join(",") : rows.map((s) => s.includes('"requests":[]') ? s : JSON.stringify(clean(JSON.parse(s)))).join(",");
+        const body = reviewer ? rows.join(",") : rows.map((s) => s.includes('"requests":[]') && !s.includes('"grants":[{') ? s : JSON.stringify(clean(JSON.parse(s)))).join(",");
         return json(`{"settings":${meta.raw.settings},"roster":${meta.raw.roster},"pages":[${body}],"me":${JSON.stringify(user)},"teams":${JSON.stringify(teamsFor(meta.teams))},"version":${meta.version}}`);
       }
       if (request.method !== "POST") return fail("Not found", 404);
@@ -223,7 +225,7 @@ export default {
             const members = asTeam ? myTeam.members : [user.name];
             if (asTeam && members.length < 2) return fail("Add at least one teammate before your team requests pages.");
             if (members.some((m) => page.assignees.includes(m))) return fail(asTeam ? "Someone on your team is already assigned to this page." : "You're already assigned to this page.");
-            if (page.assignees.length + members.length > MAX_TEAM) return fail(asTeam ? "This page doesn't have room for your whole team." : "This page already has 3 students.");
+            if (page.assignees.length + members.length > MAX_TEAM) return fail(asTeam ? "This page doesn't have room for your whole team." : `This page already has ${MAX_TEAM} students.`);
             const taken = holder(await loadPages(env), rank);
             if (taken) return fail(`Your ${["", "1st", "2nd", "3rd"][rank]} choice is already page ${taken.num}. Withdraw it first or pick another choice.`);
             reqs.push({ ...(asTeam ? { team: myTeam.id } : { name: user.name }), rank, at: Date.now(), status: "pending" });
@@ -263,8 +265,9 @@ export default {
         if (b.action === "assign") {
           const add = members.filter((m) => !page.assignees.includes(m));
           if (page.assignees.length + add.length > MAX_TEAM)
-            return fail(team ? `This page only has room for ${MAX_TEAM - page.assignees.length} more student(s), and this team has ${add.length}.` : "This page already has 3 students.");
+            return fail(team ? `This page only has room for ${MAX_TEAM - page.assignees.length} more student(s), and this team has ${add.length}.` : `This page already has ${MAX_TEAM} students.`);
           page.assignees.push(...add);
+          if (rec.rank) (page.grants ||= []).push({ key: rkey(rec), names: add, rank: rec.rank, at: Date.now() });   // remembers which choice they got
           page.requests = page.requests.filter((r) => !(team && r.team === team.id) && !(r.name && members.includes(r.name)));
         } else if (b.action === "decline") {
           rec.status = "declined";
@@ -349,7 +352,7 @@ export default {
         for (const p of all) {
           let dirty = false;
           if (what !== "assignments" && (p.requests || []).length) { p.requests = []; dirty = true; }
-          if (what !== "requests" && p.assignees.length) { p.assignees = []; dirty = true; }
+          if (what !== "requests" && (p.assignees.length || (p.grants || []).length)) { p.assignees = []; p.grants = []; dirty = true; }
           if (dirty) changed.push(p);
         }
         if (changed.length) await write(env, pageStmts(env, changed));
@@ -377,8 +380,9 @@ export default {
           else if (mode === "replace") list = [...new Set(students)];
           else if (mode === "clear") list = [];
           else return fail("Unknown mode");
-          if (list.length > 3) { results.push({ page: n, error: "Max 3 students per page" }); continue; }
+          if (list.length > MAX_ON_PAGE) { results.push({ page: n, error: `Max ${MAX_ON_PAGE} students per page` }); continue; }
           page.assignees = list;
+          pruneGrants(page);
           page.requests = (page.requests || []).filter((r) => {
             if (!r.team) return !list.includes(r.name);
             const t = meta.teams.find((x) => x.id === r.team);
@@ -427,7 +431,7 @@ export default {
               for (const p of await loadPages(env)) {
                 const a = p.assignees.filter((s) => keep.has(s));
                 const rq = (p.requests || []).filter((r) => (r.team ? !gone.has(r.team) : keep.has(r.name)));
-                if (a.length !== p.assignees.length || rq.length !== (p.requests || []).length) { p.assignees = a; p.requests = rq; changed.push(p); }
+                if (a.length !== p.assignees.length || rq.length !== (p.requests || []).length) { p.assignees = a; p.requests = rq; pruneGrants(p); changed.push(p); }
               }
               if (changed.length) stmts.push(...pageStmts(env, changed));
             }
@@ -461,12 +465,13 @@ export default {
             const started = (p) => STEPS.some((s) => Object.keys(p.proof?.[s] || {}).length) || p.final?.approved;
             if (started(lead) || started(mate)) return fail(`Page ${started(lead) ? lead.num : mate.num} already has proofing started. Reset its proofs before joining it to a spread.`);
             const crew = [...new Set([...lead.assignees, ...mate.assignees])];
-            if (crew.length > 3) return fail("Together these pages have more than 3 students. Remove some students first.");
+            if (crew.length > MAX_ON_PAGE) return fail(`Together these pages have more than ${MAX_ON_PAGE} students. Remove some students first.`);
             const dl = lead.deadline ?? mate.deadline ?? null;
             lead.spread = mate.num; mate.spread = lead.num;
             lead.assignees = [...crew]; mate.assignees = [...crew];
             lead.deadline = dl; mate.deadline = dl;
             mate.requests = [];                                   // requests are made on the lead page only
+            lead.grants = [...(lead.grants || []), ...(mate.grants || [])]; mate.grants = []; pruneGrants(lead);
             lead.requests = (lead.requests || []).filter((r) => !r.name || !crew.includes(r.name));
             await write(env, pageStmts(env, [lead, mate])); break;
           }
