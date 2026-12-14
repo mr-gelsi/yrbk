@@ -52,6 +52,9 @@ export function pageProgress(page, templates) {
   };
 }
 
+// Most students that can work on one page (and the most on one team).
+export const MAX_ON_PAGE = 4;
+
 // A spread is two pages designed together. Each page has `spread` = the other page's number.
 // Spreads are proofed as one item, so a spread only reaches proofing once BOTH pages are finished.
 export const isLead = (p) => !(p.spread && p.spread < p.num);   // the lower-numbered page stands for the whole spread
